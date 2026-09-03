@@ -1,7 +1,17 @@
 {
-  "name": "homebridge-xiaomi-roborock-matter",
-  "version": "1.0.13",
-  "description": "Homebridge plugin exposing Xiaomi Roborock vacuums as Matter RoboticVacuumCleaner devices",
+  "name": "homebridge-xiaomi-x20-matter",
+  "version": "0.1.4",
+  "description": "LAN-only Homebridge Matter bridge for Xiaomi Robot Vacuum X20+",
+  "displayName": "Xiaomi X20+ Matter",
+  "author": "Federico Cardinali",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fedecardinali/homebridge-xiaomi-x20-matter.git"
+  },
+  "homepage": "https://github.com/fedecardinali/homebridge-xiaomi-x20-matter#readme",
+  "bugs": {
+    "url": "https://github.com/fedecardinali/homebridge-xiaomi-x20-matter/issues"
+  },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "files": [
@@ -9,39 +19,34 @@
     "assets",
     "config.schema.json",
     "CHANGELOG.md",
-    "README.md"
+    "README.md",
+    "LICENSE",
+    "NOTICE.md"
   ],
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/hillaliy/Homebridge-Xiaomi-Roborock-Matter.git"
-  },
-  "homepage": "https://github.com/hillaliy/Homebridge-Xiaomi-Roborock-Matter#readme",
-  "bugs": {
-    "url": "https://github.com/hillaliy/Homebridge-Xiaomi-Roborock-Matter/issues"
-  },
-  "funding": "https://www.paypal.me/hillaliy",
   "license": "MIT",
   "scripts": {
     "build": "tsc",
     "watch": "tsc --watch",
     "lint": "tsc --noEmit",
+    "test": "npm run build && node --test test/*.test.js",
     "prepublishOnly": "npm run build"
   },
   "keywords": [
     "homebridge-plugin",
+    "supports-matter",
     "homebridge",
     "xiaomi",
-    "roborock",
+    "x20",
+    "miot",
     "matter",
-    "vacuum"
+    "vacuum",
+    "lan"
   ],
   "engines": {
     "node": ">=22.0.0",
     "homebridge": ">=2.0.0"
   },
-  "dependencies": {
-    "miio": "^0.15.6"
-  },
+  "dependencies": {},
   "devDependencies": {
     "@types/node": "^26.3.0",
     "homebridge": "^2.4.0",

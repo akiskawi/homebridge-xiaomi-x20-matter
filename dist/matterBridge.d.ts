@@ -1,7 +1,7 @@
 /**
  * matterBridge.ts
  *
- * Registers each Roborock device as a Matter RoboticVacuumCleaner accessory
+ * Registers each Xiaomi X20+ as a Matter RoboticVacuumCleaner accessory
  * using the Homebridge 2.0 built-in api.matter API.
  *
  * NO @project-chip/matter-node.js dependency needed —
@@ -30,6 +30,7 @@ export declare class MatterVacuumBridge {
     private endpointNotReadyLogged;
     private liveUpdateErrorLogged;
     private model;
+    private readonly confirmationTimers;
     constructor(config: RoborockDeviceConfig, client: RoborockClient, api: API, log: Logger, cachedAccessories: Map<string, MatterAccessory>);
     /**
      * Register the device with Homebridge's Matter API.
@@ -44,10 +45,10 @@ export declare class MatterVacuumBridge {
     updateState(state: RoborockState): Promise<void>;
     private getExternalMatterServer;
     private pushLiveState;
-    private applyOptimisticState;
+    private verifyCleaningStarted;
     private getValidRoomSegmentIds;
     private applySelectedRooms;
-    private getFirstSelectedRoomSegmentId;
+    private getSelectedRoomSegmentIds;
     /**
      * Stop runtime work owned by this bridge.
      *

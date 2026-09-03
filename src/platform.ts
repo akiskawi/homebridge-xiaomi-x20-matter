@@ -11,7 +11,12 @@ import {
 
 import { MatterVacuumBridge } from './matterBridge';
 import { RoborockClient, RoborockRoom } from './roborockClient';
-import { RoborockDeviceConfig, RoborockPlatformConfig } from './settings';
+import {
+  PLATFORM_NAME,
+  PLUGIN_NAME,
+  RoborockDeviceConfig,
+  RoborockPlatformConfig,
+} from './settings';
 
 interface ActiveDevice {
   client: RoborockClient;
@@ -35,7 +40,7 @@ export class RoborockMatterPlatform implements DynamicPlatformPlugin {
     this.Characteristic = api.hap.Characteristic;
 
     this.log.info(
-      `Xiaomi Roborock Matter platform loaded on Homebridge ${api.serverVersion}`,
+      `Xiaomi X20+ Matter platform loaded on Homebridge ${api.serverVersion}`,
     );
     this.log.debug(
       `Matter available=${api.isMatterAvailable()} enabled=${api.isMatterEnabled()}`,
@@ -55,9 +60,22 @@ export class RoborockMatterPlatform implements DynamicPlatformPlugin {
     });
   }
 
-  // Homebridge calls this for cached accessories on startup — we don't use cache
-  // for Matter devices since matter.js manages its own persistence.
-  configureAccessory(_accessory: PlatformAccessory) {
+  // Matter devices are cached independently. Remove the short-lived auxiliary
+  // maintenance accessory created by an unreleased prototype; Apple Home
+  // rendered a standalone FilterMaintenance service as unsupported.
+  configureAccessory(accessory: PlatformAccessory) {
+    if (accessory.context?.kind === 'main-brush-maintenance') {
+      this.log.info(
+        `Removing obsolete HomeKit maintenance accessory "${accessory.displayName}"`,
+      );
+      this.api.unregisterPlatformAccessories(
+        PLUGIN_NAME,
+        PLATFORM_NAME,
+        [accessory],
+      );
+      return;
+    }
+
     this.log.debug(
       'Ignoring cached accessory (Matter devices are self-managed)',
     );
@@ -71,7 +89,7 @@ export class RoborockMatterPlatform implements DynamicPlatformPlugin {
   }
 
   private async discoverDevices() {
-    this.log.info('Starting Roborock Matter discovery');
+    this.log.info('Starting Xiaomi X20+ Matter discovery');
     this.log.debug(
       `Matter status: available=${this.api.isMatterAvailable()} enabled=${this.api.isMatterEnabled()} api=${this.api.matter ? 'present' : 'missing'}`,
     );
@@ -87,13 +105,13 @@ export class RoborockMatterPlatform implements DynamicPlatformPlugin {
 
     if (!platformConfig.devices?.length) {
       this.log.warn(
-        'No devices configured. Add devices to your config.json under the RoborockMatter platform.',
+        'No devices configured. Add an X20+ under the XiaomiX20Matter platform.',
       );
       return;
     }
 
     this.log.info(
-      `Configured Roborock devices: ${platformConfig.devices.length}. Cached Matter accessories: ${this.matterAccessories.size}.`,
+      `Configured X20+ devices: ${platformConfig.devices.length}. Cached Matter accessories: ${this.matterAccessories.size}.`,
     );
 
     for (const deviceConfig of platformConfig.devices) {
@@ -115,16 +133,13 @@ export class RoborockMatterPlatform implements DynamicPlatformPlugin {
     }
 
     if (!/^[0-9a-fA-F]{32}$/.test(token)) {
-      this.log.warn(
-        `Device "${name}" has a token that is not 32 hex characters. Connection will probably fail.`,
-      );
+      this.log.error(`Skipping "${name}": token must be 32 hexadecimal characters.`);
+      return;
     }
 
     this.log.info(
       `Setting up device "${name}" at ${ip} with poll interval ${pollInterval} ms`,
     );
-    this.log.debug(`Device "${name}" token length: ${token.length}`);
-
     const client = new RoborockClient(ip, token, this.log);
     const bridge = new MatterVacuumBridge(
       deviceConfig,
@@ -142,9 +157,11 @@ export class RoborockMatterPlatform implements DynamicPlatformPlugin {
         `Detected "${name}" miio model before Matter registration: ${client.getModel()}`,
       );
     } catch (err) {
-      this.log.warn(
-        `Could not detect model for "${name}" before Matter registration: ${err}. Using fallback model until the robot connects.`,
+      this.log.error(
+        `Could not verify "${name}" over LAN before Matter registration: ${err}`,
       );
+      client.destroy();
+      return;
     }
 
     try {
@@ -202,7 +219,7 @@ export class RoborockMatterPlatform implements DynamicPlatformPlugin {
 
       deviceConfig.rooms = this.mergeRooms(discoveredRooms, configuredRooms);
       this.log.info(
-        `Using ${deviceConfig.rooms.length} LAN-discovered room(s) for "${deviceConfig.name}"`,
+        `Using ${deviceConfig.rooms.length} room ID(s) discovered from LAN schedules for "${deviceConfig.name}"`,
       );
     } catch (err) {
       const fallback = configuredRooms.length
@@ -248,10 +265,16 @@ export class RoborockMatterPlatform implements DynamicPlatformPlugin {
     bridge: MatterVacuumBridge,
     pollInterval: number,
   ): NodeJS.Timeout {
+    let pollInFlight = false;
     return setInterval(async () => {
+      if (pollInFlight) {
+        this.log.debug(`[X20] Skipping overlapping poll for "${name}"`);
+        return;
+      }
+      pollInFlight = true;
       try {
         if (!client.isConnected()) {
-          this.log.info(`[Roborock] "${name}" is offline, retrying connection`);
+          this.log.info(`[X20] "${name}" is offline, retrying LAN connection`);
           await client.connect();
           await bridge.updateModel(client.getModel());
         }
@@ -260,12 +283,14 @@ export class RoborockMatterPlatform implements DynamicPlatformPlugin {
         await bridge.updateState(state);
       } catch (err) {
         this.log.warn(`Poll failed for "${name}": ${err}`);
+      } finally {
+        pollInFlight = false;
       }
     }, pollInterval);
   }
 
   private async teardown() {
-    this.log.info('Shutting down all Roborock Matter devices...');
+    this.log.info('Shutting down all Xiaomi X20+ Matter devices...');
     for (const [ip, { client, bridge, pollTimer }] of this.devices) {
       clearInterval(pollTimer);
       await bridge.stop();

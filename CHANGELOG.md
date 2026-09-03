@@ -1,66 +1,46 @@
 # Changelog
 
-## 1.0.13 - 2026-08-26
+## 0.1.4
 
-### Changed
+- Map dock-side washing, drying, and maintenance states to Charging or Docked
+  so Apple Home does not leave the vacuum in Traveling after it returns.
+- Translate supported Xiaomi failures into native Matter RVC errors, including
+  blocked brushes or wheels, missing bins or tanks, navigation sensors, and
+  empty-water state.
+- Keep Xiaomi maintenance warning 68 non-blocking because Matter operational
+  errors are only valid when the vacuum itself is in the Error state.
+- Remove the obsolete standalone maintenance accessory created by a short-lived
+  development build.
 
-- Updated development dependencies to the latest versions.
-- Updated the generated distribution files with the latest TypeScript output.
+## 0.1.3
 
-## 1.0.12 - 2026-07-24
+- Improved live state confirmation after cleaning, pause, and dock commands.
+- Kept room selections and current state synchronized through Matter updates.
 
-### Fixed
+## 0.1.2
 
-- Fixed room cleaning command parameters for Roborock models that expect `app_segment_clean` to receive the segment list directly.
+- Kept the native Home cleaning control active while the X20+ washes its mops
+  before a selected-room job.
+- Made selected-room startup atomic, fail closed when current modes are
+  unavailable, and reject incomplete MIoT acknowledgements.
 
-## 1.0.11 - 2026-06-23
+## 0.1.1
 
-### Fixed
+- Fixed all local MIoT action identifiers so firmware executes commands instead
+  of only acknowledging them.
+- Switched selected-room cleaning to the X20+ firmware's native area-clean
+  action while preserving the current vacuum and mop modes.
 
-- Added the required top-level `name` property to the Homebridge config schema.
-- Removed `homebridge` from `peerDependencies` so it remains only in development dependencies.
+## 0.1.0
 
-## 1.0.10 - 2026-06-23
-
-### Fixed
-
-- Added a distinct Matter `Auto` mode tag to the Balanced clean mode so HomeKit can show the 50% fan mode as a selectable option.
-
-## 1.0.9 - 2026-06-23
-
-### Fixed
-
-- Fixed clean-mode control for `rockrobo.vacuum.v1` by using legacy miio fan codes.
-- Recognize both legacy and modern Roborock fan-speed codes when reading status.
-- Reduced normal cleaning log noise by ignoring battery, clean-time, and clean-area changes for `info` state-update logging.
-
-## 1.0.8 - 2026-06-22
-
-### Fixed
-
-- Report `Charging` in HomeKit while the vacuum is docked below 100% battery.
-- Report `Ready` after the docked vacuum reaches 100% battery.
-
-### Changed
-
-- Updated `actions/checkout` to version 7.
-- Updated Node.js development types to version 26.
-- Added package metadata and this changelog so Homebridge UI can locate and display GitHub release notes.
-
-## 1.0.7 - 2026-06-18
-
-### Added
-
-- Automatic room discovery over the local miio connection.
-- Matter room selection with LAN segment cleaning.
-- Optional manual room-name overrides and fallback mappings.
-
-### Fixed
-
-- Improved Matter command handling and live state updates.
-- Corrected battery charging-state values.
-- Preserved cached Matter accessories and commissioning state across restarts.
-
-### Documentation
-
-- Documented local-network operation and miio token extraction.
+- Forked the Homebridge 2 Matter accessory structure from
+  `homebridge-xiaomi-roborock-matter` 1.0.13.
+- Replaced legacy Roborock RPCs and the old `miio` dependency with a minimal,
+  dependency-free Xiaomi MIoT LAN transport.
+- Added the exact status, battery, fan-mode, cleaning, docking, and room action
+  mappings for `xiaomi.vacuum.c102gl`.
+- Added LAN room-ID discovery from the vacuum's stored cleaning schedules.
+- Corrected Matter command semantics: selecting areas is separate from starting,
+  Idle stops, and Go Home docks.
+- Added serialized UDP operations, non-overlapping polling, action confirmation,
+  payload/codec regression tests, and Matter-handler tests.

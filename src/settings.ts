@@ -1,12 +1,12 @@
-export const PLUGIN_NAME = 'homebridge-xiaomi-roborock-matter';
-export const PLATFORM_NAME = 'XiaomiRoborockMatter';
-export const PLUGIN_VERSION = '1.0.11';
+export const PLUGIN_NAME = 'homebridge-xiaomi-x20-matter';
+export const PLATFORM_NAME = 'XiaomiX20Matter';
+export const PLUGIN_VERSION = '0.1.4';
 
 /** Optional room mapping for Matter ServiceArea. */
 export interface RoborockRoomConfig {
   /** Room name shown by Matter controllers */
   name: string;
-  /** Roborock map segment ID */
+  /** Xiaomi map segment ID */
   segmentId: number;
 }
 
@@ -30,7 +30,7 @@ export interface RoborockDeviceConfig {
   passcode?: number;
   /** Poll interval in milliseconds. Default: 10000 */
   pollInterval?: number;
-  /** Optional room name overrides/fallbacks; rooms are discovered over LAN */
+  /** Optional room names. IDs can also be discovered from local schedules. */
   rooms?: RoborockRoomConfig[];
 }
 

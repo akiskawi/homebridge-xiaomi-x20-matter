@@ -1,9 +1,9 @@
 {
-  "pluginAlias": "XiaomiRoborockMatter",
+  "pluginAlias": "XiaomiX20Matter",
   "pluginType": "platform",
   "singular": true,
-  "headerDisplay": "Expose Xiaomi Roborock vacuums as Matter Robotic Vacuum Cleaner devices.",
-  "footerDisplay": "The miio token is stored in Homebridge config and is never printed by this plugin.",
+  "headerDisplay": "Expose a Xiaomi Robot Vacuum X20+ (xiaomi.vacuum.c102gl) as a native Matter Robotic Vacuum Cleaner using only its local LAN API.",
+  "footerDisplay": "The token stays in the local Homebridge config and is never logged. Room IDs are discovered from local cleaning schedules when available; add names below to replace generic labels.",
   "schema": {
     "type": "object",
     "required": ["devices"],
@@ -11,14 +11,14 @@
       "name": {
         "title": "Name",
         "type": "string",
-        "default": "Xiaomi Roborock Matter"
+        "default": "Xiaomi X20+ Matter"
       },
       "devices": {
-        "title": "Roborock Devices",
+        "title": "Xiaomi X20+ Devices",
         "type": "array",
         "minItems": 1,
         "items": {
-          "title": "Roborock Device",
+          "title": "Xiaomi X20+",
           "type": "object",
           "required": ["name", "ip", "token"],
           "additionalProperties": false,
@@ -26,7 +26,7 @@
             "name": {
               "title": "Name",
               "type": "string",
-              "default": "Roborock"
+              "default": "Xiaomi Robot Vacuum X20+"
             },
             "ip": {
               "title": "IP Address",
@@ -50,7 +50,7 @@
             },
             "rooms": {
               "title": "Rooms",
-              "description": "Optional room name overrides or fallback mappings. The plugin automatically discovers rooms from the vacuum over LAN.",
+              "description": "Optional names for Xiaomi room IDs. The plugin discovers IDs present in local schedules; manually add any unscheduled rooms.",
               "type": "array",
               "items": {
                 "title": "Room",

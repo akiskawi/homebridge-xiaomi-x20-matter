@@ -2,7 +2,7 @@
 /**
  * matterBridge.ts
  *
- * Registers each Roborock device as a Matter RoboticVacuumCleaner accessory
+ * Registers each Xiaomi X20+ as a Matter RoboticVacuumCleaner accessory
  * using the Homebridge 2.0 built-in api.matter API.
  *
  * NO @project-chip/matter-node.js dependency needed —
@@ -82,6 +82,16 @@ const OP_STATE_DOCKED = 0x42; // RVC-specific
 // ── Matter RVC operational error states ─────────────────────────────────────
 const OP_ERROR_NONE = 0x00;
 const OP_ERROR_UNABLE_TO_COMPLETE = 0x02;
+const OP_ERROR_DUST_BIN_MISSING = 0x42;
+const OP_ERROR_WATER_TANK_EMPTY = 0x44;
+const OP_ERROR_WATER_TANK_MISSING = 0x45;
+const OP_ERROR_WHEELS_JAMMED = 0x4C;
+const OP_ERROR_BRUSH_JAMMED = 0x4D;
+const OP_ERROR_NAVIGATION_SENSOR_OBSCURED = 0x4E;
+// Xiaomi code 68 is a consumable/maintenance warning, not a cleaning failure.
+// Matter only accepts OperationalError while the RVC itself is in Error, so
+// keep controls enabled instead of misrepresenting this warning as a fault.
+const MAINTENANCE_ONLY_FAULTS = new Set([68]);
 // ── Matter PowerSource values ───────────────────────────────────────────────
 const BATTERY_CHARGE_STATE_UNKNOWN = 0;
 const BATTERY_CHARGE_STATE_CHARGING = 1;
@@ -104,19 +114,36 @@ const CLEAN_MODE_TO_SPEED = {
     [CLEAN_MODE_TURBO]: 75,
     [CLEAN_MODE_MAX]: 100,
 };
-// ── Roborock status → Matter operational state ───────────────────────────────
+// ── Xiaomi X20+ status → Matter operational state ───────────────────────────
 const STATUS_TO_OP_STATE = {
     cleaning: OP_STATE_RUNNING,
+    servicing: OP_STATE_RUNNING,
     returning: OP_STATE_SEEKING_CHARGER,
     paused: OP_STATE_PAUSED,
     idle: OP_STATE_STOPPED,
     error: OP_STATE_ERROR,
 };
+// The X20+ reports these dock-side washing/drying states as servicing. They
+// are stationary dock operations, not travel back to the charger.
+const DOCK_SERVICE_STATUSES = new Set([8, 9, 19, 22]);
 function operationalStateFor(state) {
-    if (state.status === 'docked') {
-        return state.batteryLevel >= 100 ? OP_STATE_DOCKED : OP_STATE_CHARGING;
+    if (roborockErrorToMatterError(state).errorStateId !== OP_ERROR_NONE) {
+        return OP_STATE_ERROR;
+    }
+    if (state.status === 'docked' || DOCK_SERVICE_STATUSES.has(state.rawStatus)) {
+        if (state.rawStatus === 13)
+            return OP_STATE_DOCKED;
+        return state.chargingState === 'charging'
+            ? OP_STATE_CHARGING
+            : OP_STATE_DOCKED;
     }
     return STATUS_TO_OP_STATE[state.status];
+}
+function isCleaningRunMode(state) {
+    const cleaningWorkModes = new Set([2, 4, 13, 18, 19, 20, 24]);
+    return state.status === 'cleaning'
+        || state.rawStatus === 3
+        || (state.status === 'servicing' && cleaningWorkModes.has(state.workMode ?? -1));
 }
 const OPERATIONAL_STATE_LIST = [
     { operationalStateId: OP_STATE_STOPPED },
@@ -128,28 +155,50 @@ const OPERATIONAL_STATE_LIST = [
     { operationalStateId: OP_STATE_DOCKED },
 ];
 const DEFAULT_MAP_ID = 1;
-function roborockErrorToMatterError(errorCode) {
-    if (errorCode === 0) {
+const XIAOMI_FAULTS = new Map([
+    [5, { id: OP_ERROR_BRUSH_JAMMED, details: 'El cepillo principal está bloqueado.' }],
+    [6, { id: OP_ERROR_BRUSH_JAMMED, details: 'El cepillo lateral está bloqueado.' }],
+    [7, { id: OP_ERROR_WHEELS_JAMMED, details: 'Una rueda está bloqueada.' }],
+    [9, { id: OP_ERROR_DUST_BIN_MISSING, details: 'Falta el depósito de polvo.' }],
+    [60, { id: OP_ERROR_NAVIGATION_SENSOR_OBSCURED, details: 'Revisar el sensor óptico.' }],
+    [63, { id: OP_ERROR_WATER_TANK_MISSING, details: 'Falta el depósito de agua.' }],
+    [69, { id: OP_ERROR_UNABLE_TO_COMPLETE, details: 'El recorrido está bloqueado.' }],
+    [71, { id: OP_ERROR_NAVIGATION_SENSOR_OBSCURED, details: 'Revisar y limpiar el sensor láser.' }],
+    [72, { id: OP_ERROR_NAVIGATION_SENSOR_OBSCURED, details: 'La tapa del sensor láser está trabada.' }],
+    [73, { id: OP_ERROR_NAVIGATION_SENSOR_OBSCURED, details: 'Revisar y limpiar el sensor de bordes.' }],
+]);
+function roborockErrorToMatterError(state) {
+    if ((state.errorCode === 0 || MAINTENANCE_ONLY_FAULTS.has(state.errorCode))
+        && state.rawStatus !== 21) {
         return { errorStateId: OP_ERROR_NONE };
     }
+    if (state.rawStatus === 21 && state.errorCode === 0) {
+        return {
+            errorStateId: OP_ERROR_WATER_TANK_EMPTY,
+            errorStateDetails: 'Revisar el depósito de agua limpia y vaciar el de agua sucia.',
+        };
+    }
+    const fault = XIAOMI_FAULTS.get(state.errorCode);
     return {
-        errorStateId: OP_ERROR_UNABLE_TO_COMPLETE,
-        errorStateLabel: 'Roborock Error',
-        errorStateDetails: `Roborock error code ${errorCode}`,
+        errorStateId: fault?.id ?? OP_ERROR_UNABLE_TO_COMPLETE,
+        errorStateDetails: fault?.details ?? `La aspiradora reportó la falla Xiaomi ${state.errorCode}.`,
     };
 }
 function batteryChargeStateFor(state) {
-    if (state.status === 'docked' && state.batteryLevel >= 100) {
+    if (state.chargingState === 'full' || state.rawStatus === 13) {
         return BATTERY_CHARGE_STATE_FULL;
     }
-    if (state.status === 'docked') {
+    if (state.chargingState === 'charging') {
         return BATTERY_CHARGE_STATE_CHARGING;
+    }
+    if (state.chargingState === 'unknown') {
+        return BATTERY_CHARGE_STATE_UNKNOWN;
     }
     return BATTERY_CHARGE_STATE_NOT_CHARGING;
 }
 function normalizeModel(model) {
     const trimmed = model.trim();
-    return (trimmed || 'Roborock').slice(0, 32);
+    return (trimmed || 'Xiaomi X20+').slice(0, 32);
 }
 function cloneModes(modes) {
     return modes.map((mode) => ({
@@ -161,16 +210,24 @@ function runInBackground(action, onError) {
     action().catch(onError);
 }
 function getConfiguredRooms(config) {
-    const seen = new Set();
-    return (config.rooms ?? [])
-        .filter((room) => room.name?.trim() && Number.isInteger(room.segmentId))
-        .filter((room) => {
-        if (seen.has(room.segmentId)) {
-            return false;
+    const seenIds = new Set();
+    const seenNames = new Set();
+    const rooms = [];
+    for (const room of config.rooms ?? []) {
+        const name = room.name?.trim();
+        const normalizedName = (name ?? '').toLocaleLowerCase();
+        if (!name
+            || !Number.isInteger(room.segmentId)
+            || room.segmentId <= 0
+            || seenIds.has(room.segmentId)
+            || seenNames.has(normalizedName)) {
+            continue;
         }
-        seen.add(room.segmentId);
-        return true;
-    });
+        seenIds.add(room.segmentId);
+        seenNames.add(normalizedName);
+        rooms.push({ segmentId: room.segmentId, name });
+    }
+    return rooms;
 }
 function buildServiceAreaCluster(rooms) {
     if (!rooms.length) {
@@ -180,7 +237,7 @@ function buildServiceAreaCluster(rooms) {
         supportedMaps: [
             {
                 mapId: DEFAULT_MAP_ID,
-                name: 'Roborock Map',
+                name: 'Xiaomi X20+ Map',
             },
         ],
         supportedAreas: rooms.map((room) => ({
@@ -215,7 +272,8 @@ class MatterVacuumBridge {
         this.lastState = null;
         this.endpointNotReadyLogged = false;
         this.liveUpdateErrorLogged = false;
-        this.model = 'Roborock';
+        this.confirmationTimers = new Set();
+        this.model = 'Xiaomi X20+';
     }
     /**
      * Register the device with Homebridge's Matter API.
@@ -226,7 +284,8 @@ class MatterVacuumBridge {
         const { name, ip } = this.config;
         const rooms = getConfiguredRooms(this.config);
         const serviceAreaCluster = buildServiceAreaCluster(rooms);
-        this.uuid = matter.uuid.generate(`roborock-${ip}`);
+        const stableDeviceId = this.client.getStableId();
+        this.uuid = matter.uuid.generate(`xiaomi-x20-${stableDeviceId}`);
         const cachedAccessory = this.cachedAccessories.get(this.uuid);
         if (cachedAccessory) {
             this.log.info(`[Matter] Reusing cached accessory for "${name}" (${this.uuid})`);
@@ -239,7 +298,7 @@ class MatterVacuumBridge {
             UUID: this.uuid,
             displayName: name,
             deviceType: matter.deviceTypes.RoboticVacuumCleaner,
-            serialNumber: ip.replace(/\./g, ''),
+            serialNumber: stableDeviceId,
             manufacturer: 'Xiaomi',
             model: this.model,
             firmwareRevision: settings_1.PLUGIN_VERSION,
@@ -268,7 +327,6 @@ class MatterVacuumBridge {
                     operationalError: { errorStateId: OP_ERROR_NONE },
                 },
                 powerSource: {
-                    batPercentRemaining: 200, // 0-200 = 0-100% in 0.5% steps
                     batChargeState: BATTERY_CHARGE_STATE_UNKNOWN,
                     status: 1, // 1 = Active
                 },
@@ -281,23 +339,21 @@ class MatterVacuumBridge {
                     changeToMode: async ({ newMode }) => {
                         try {
                             if (newMode === RUN_MODE_CLEANING) {
-                                if (this.lastState?.status === 'cleaning') {
-                                    this.log.info(`[Matter] "${name}" → already cleaning`);
-                                    return;
+                                const selectedRooms = this.getSelectedRoomSegmentIds();
+                                if (selectedRooms.length) {
+                                    this.log.info(`[Matter] "${name}" → start selected room(s): ${selectedRooms.join(', ')}`);
+                                    await this.client.cleanSegments(selectedRooms);
+                                    this.verifyCleaningStarted('room cleaning');
                                 }
-                                this.log.info(`[Matter] "${name}" → start cleaning`);
-                                this.applyOptimisticState({ status: 'cleaning' });
-                                runInBackground(() => this.client.startCleaning(), (err) => this.log.error(`[Matter] "${name}" async start cleaning error: ${err}`));
+                                else {
+                                    this.log.info(`[Matter] "${name}" → start whole-home cleaning`);
+                                    await this.client.startCleaning();
+                                    this.verifyCleaningStarted('whole-home cleaning');
+                                }
                             }
                             else {
-                                if (this.lastState?.status === 'docked' ||
-                                    this.lastState?.status === 'returning') {
-                                    this.log.info(`[Matter] "${name}" → already returning/docked`);
-                                    return;
-                                }
-                                this.log.info(`[Matter] "${name}" → return to dock`);
-                                this.applyOptimisticState({ status: 'returning' });
-                                runInBackground(() => this.client.returnToDock(), (err) => this.log.error(`[Matter] "${name}" async return to dock error: ${err}`));
+                                this.log.info(`[Matter] "${name}" → stop/pause cleaning`);
+                                await this.client.pauseCleaning();
                             }
                         }
                         catch (err) {
@@ -311,8 +367,7 @@ class MatterVacuumBridge {
                         const speed = CLEAN_MODE_TO_SPEED[newMode] ?? 50;
                         try {
                             this.log.debug(`[Matter] "${name}" → fan speed ${speed}%`);
-                            this.applyOptimisticState({ fanSpeed: speed });
-                            runInBackground(() => this.client.setFanSpeed(speed), (err) => this.log.error(`[Matter] "${name}" async fan speed error: ${err}`));
+                            await this.client.setFanSpeed(speed);
                         }
                         catch (err) {
                             this.log.error(`[Matter] "${name}" rvcCleanMode changeToMode error: ${err}`);
@@ -323,13 +378,8 @@ class MatterVacuumBridge {
                 rvcOperationalState: {
                     pause: async () => {
                         try {
-                            if (this.lastState?.status === 'paused') {
-                                this.log.info(`[Matter] "${name}" → already paused`);
-                                return;
-                            }
                             this.log.info(`[Matter] "${name}" → pause`);
-                            this.applyOptimisticState({ status: 'paused' });
-                            runInBackground(() => this.client.pauseCleaning(), (err) => this.log.error(`[Matter] "${name}" async pause error: ${err}`));
+                            await this.client.pauseCleaning();
                         }
                         catch (err) {
                             this.log.error(`[Matter] "${name}" pause error: ${err}`);
@@ -338,13 +388,9 @@ class MatterVacuumBridge {
                     },
                     resume: async () => {
                         try {
-                            if (this.lastState?.status === 'cleaning') {
-                                this.log.info(`[Matter] "${name}" → already cleaning`);
-                                return;
-                            }
                             this.log.info(`[Matter] "${name}" → resume`);
-                            this.applyOptimisticState({ status: 'cleaning' });
-                            runInBackground(() => this.client.startCleaning(), (err) => this.log.error(`[Matter] "${name}" async resume error: ${err}`));
+                            await this.client.startCleaning();
+                            this.verifyCleaningStarted('resume');
                         }
                         catch (err) {
                             this.log.error(`[Matter] "${name}" resume error: ${err}`);
@@ -353,14 +399,8 @@ class MatterVacuumBridge {
                     },
                     goHome: async () => {
                         try {
-                            if (this.lastState?.status === 'docked' ||
-                                this.lastState?.status === 'returning') {
-                                this.log.info(`[Matter] "${name}" → already returning/docked`);
-                                return;
-                            }
                             this.log.info(`[Matter] "${name}" → go home`);
-                            this.applyOptimisticState({ status: 'returning' });
-                            runInBackground(() => this.client.returnToDock(), (err) => this.log.error(`[Matter] "${name}" async goHome error: ${err}`));
+                            await this.client.returnToDock();
                         }
                         catch (err) {
                             this.log.error(`[Matter] "${name}" goHome error: ${err}`);
@@ -373,14 +413,13 @@ class MatterVacuumBridge {
                         selectAreas: async ({ newAreas }) => {
                             try {
                                 const segmentIds = this.getValidRoomSegmentIds(newAreas);
-                                if (!segmentIds.length) {
-                                    this.log.warn(`[Matter] "${name}" room clean requested without configured room IDs`);
-                                    return;
+                                if (segmentIds.length !== newAreas.length) {
+                                    throw new Error('Matter requested an unknown X20+ room ID');
                                 }
-                                this.log.info(`[Matter] "${name}" → clean room segment(s): ${segmentIds.join(', ')}`);
+                                this.log.info(segmentIds.length
+                                    ? `[Matter] "${name}" → selected room(s): ${segmentIds.join(', ')}`
+                                    : `[Matter] "${name}" → cleared selected rooms`);
                                 this.applySelectedRooms(segmentIds);
-                                this.applyOptimisticState({ status: 'cleaning' });
-                                runInBackground(() => this.client.cleanSegments(segmentIds), (err) => this.log.error(`[Matter] "${name}" async room clean error: ${err}`));
                             }
                             catch (err) {
                                 this.log.error(`[Matter] "${name}" serviceArea selectAreas error: ${err}`);
@@ -392,7 +431,7 @@ class MatterVacuumBridge {
             },
         };
         this.accessory = accessory;
-        this.log.info(`[Matter] Registering "${name}" as RoboticVacuumCleaner: manufacturer=${accessory.manufacturer}, model=${accessory.model}, firmware=${accessory.firmwareRevision}, serial=${accessory.serialNumber}, uuid=${accessory.UUID}`);
+        this.log.info(`[Matter] Registering "${name}" as native RoboticVacuumCleaner: manufacturer=${accessory.manufacturer}, model=${accessory.model}, firmware=${accessory.firmwareRevision}, serial=${accessory.serialNumber}, uuid=${accessory.UUID}`);
         if (rooms.length) {
             this.log.info(`[Matter] "${name}" room selection enabled for ${rooms.length} configured room(s): ${rooms.map((room) => `${room.name}=${room.segmentId}`).join(', ')}`);
         }
@@ -438,7 +477,7 @@ class MatterVacuumBridge {
         if (!this.uuid || !this.accessory)
             return; // not registered yet
         const matter = this.api.matter;
-        const stateSummary = `status=${state.status}, fan=${state.fanSpeed}%, error=${state.errorCode}`;
+        const stateSummary = `status=${state.status}, fan=${state.fanSpeed}%, charging=${state.chargingState}, error=${state.errorCode}`;
         const stateDetails = `${stateSummary}, battery=${state.batteryLevel}%, cleanTime=${state.cleanTime}s, cleanArea=${state.cleanArea}`;
         this.lastState = state;
         this.accessory.clusters = {
@@ -446,7 +485,7 @@ class MatterVacuumBridge {
             rvcRunMode: {
                 ...this.accessory.clusters?.rvcRunMode,
                 supportedModes: cloneModes(SUPPORTED_RUN_MODES),
-                currentMode: state.status === 'cleaning' ? RUN_MODE_CLEANING : RUN_MODE_IDLE,
+                currentMode: isCleaningRunMode(state) ? RUN_MODE_CLEANING : RUN_MODE_IDLE,
             },
             rvcCleanMode: {
                 ...this.accessory.clusters?.rvcCleanMode,
@@ -456,7 +495,7 @@ class MatterVacuumBridge {
             rvcOperationalState: {
                 ...this.accessory.clusters?.rvcOperationalState,
                 operationalState: operationalStateFor(state),
-                operationalError: roborockErrorToMatterError(state.errorCode),
+                operationalError: roborockErrorToMatterError(state),
             },
             powerSource: {
                 ...this.accessory.clusters?.powerSource,
@@ -466,9 +505,7 @@ class MatterVacuumBridge {
             ...(this.accessory.clusters?.serviceArea ? {
                 serviceArea: {
                     ...this.accessory.clusters.serviceArea,
-                    currentArea: state.status === 'cleaning'
-                        ? this.getFirstSelectedRoomSegmentId()
-                        : null,
+                    currentArea: null,
                 },
             } : {}),
         };
@@ -509,12 +546,12 @@ class MatterVacuumBridge {
         }
         const matter = this.api.matter;
         await externalServer.updateAccessoryState(this.uuid, matter.clusterNames.RvcRunMode, {
-            currentMode: state.status === 'cleaning' ? RUN_MODE_CLEANING : RUN_MODE_IDLE,
+            currentMode: isCleaningRunMode(state) ? RUN_MODE_CLEANING : RUN_MODE_IDLE,
         });
         await externalServer.updateAccessoryState(this.uuid, matter.clusterNames.RvcCleanMode, { currentMode: fanSpeedToCleanMode(state.fanSpeed) });
         await externalServer.updateAccessoryState(this.uuid, matter.clusterNames.RvcOperationalState, {
             operationalState: operationalStateFor(state),
-            operationalError: roborockErrorToMatterError(state.errorCode),
+            operationalError: roborockErrorToMatterError(state),
         });
         await externalServer.updateAccessoryState(this.uuid, matter.clusterNames.PowerSource, {
             batPercentRemaining: Math.max(0, Math.min(200, state.batteryLevel * 2)),
@@ -523,46 +560,28 @@ class MatterVacuumBridge {
         if (this.accessory?.clusters?.serviceArea) {
             await externalServer.updateAccessoryState(this.uuid, matter.clusterNames.ServiceArea, {
                 selectedAreas: this.accessory.clusters.serviceArea.selectedAreas ?? [],
-                currentArea: state.status === 'cleaning'
-                    ? this.getFirstSelectedRoomSegmentId()
-                    : null,
+                currentArea: null,
             });
         }
         this.liveUpdateErrorLogged = false;
     }
-    applyOptimisticState(update) {
-        if (!this.accessory) {
-            return;
-        }
-        const nextState = {
-            status: update.status ?? this.lastState?.status ?? 'idle',
-            batteryLevel: this.lastState?.batteryLevel ?? 0,
-            fanSpeed: update.fanSpeed ?? this.lastState?.fanSpeed ?? 50,
-            errorCode: this.lastState?.errorCode ?? 0,
-            cleanArea: this.lastState?.cleanArea ?? 0,
-            cleanTime: this.lastState?.cleanTime ?? 0,
-        };
-        this.lastState = nextState;
-        this.accessory.clusters = {
-            ...this.accessory.clusters,
-            rvcRunMode: {
-                ...this.accessory.clusters?.rvcRunMode,
-                currentMode: nextState.status === 'cleaning' ? RUN_MODE_CLEANING : RUN_MODE_IDLE,
-            },
-            rvcCleanMode: {
-                ...this.accessory.clusters?.rvcCleanMode,
-                currentMode: fanSpeedToCleanMode(nextState.fanSpeed),
-            },
-            rvcOperationalState: {
-                ...this.accessory.clusters?.rvcOperationalState,
-                operationalState: operationalStateFor(nextState),
-                operationalError: roborockErrorToMatterError(nextState.errorCode),
-            },
-        };
-        // Do not push a live Matter update from the command handler path.
-        // Homebridge's command response can time out if a state transaction waits
-        // on an offline controller while the UI is waiting for IPC completion.
-        // The next poll pushes confirmed robot state instead.
+    verifyCleaningStarted(label) {
+        [2500, 6000].forEach((delay, index, delays) => {
+            const timer = setTimeout(async () => {
+                this.confirmationTimers.delete(timer);
+                try {
+                    const state = await this.client.getState();
+                    await this.updateState(state);
+                    if (index === delays.length - 1 && !isCleaningRunMode(state)) {
+                        this.log.warn(`[Matter] "${this.config.name}" accepted ${label}, but the X20+ still reports ${state.status} (raw ${state.rawStatus})`);
+                    }
+                }
+                catch (err) {
+                    this.log.debug(`[Matter] "${this.config.name}" could not confirm ${label}: ${err}`);
+                }
+            }, delay);
+            this.confirmationTimers.add(timer);
+        });
     }
     getValidRoomSegmentIds(areaIds) {
         const configuredSegmentIds = new Set(getConfiguredRooms(this.config).map((room) => room.segmentId));
@@ -577,16 +596,16 @@ class MatterVacuumBridge {
             serviceArea: {
                 ...this.accessory.clusters.serviceArea,
                 selectedAreas: segmentIds,
-                currentArea: segmentIds[0] ?? null,
+                currentArea: null,
             },
         };
     }
-    getFirstSelectedRoomSegmentId() {
+    getSelectedRoomSegmentIds() {
         const selectedAreas = this.accessory?.clusters?.serviceArea?.selectedAreas;
         if (!Array.isArray(selectedAreas) || selectedAreas.length === 0) {
-            return null;
+            return [];
         }
-        return selectedAreas[0];
+        return this.getValidRoomSegmentIds(selectedAreas);
     }
     /**
      * Stop runtime work owned by this bridge.
@@ -595,6 +614,9 @@ class MatterVacuumBridge {
      * its commissioning state from Homebridge's cache on every shutdown.
      */
     async stop() {
+        for (const timer of this.confirmationTimers)
+            clearTimeout(timer);
+        this.confirmationTimers.clear();
         this.uuid = null;
     }
     async unregister() {

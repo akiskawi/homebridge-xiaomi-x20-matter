@@ -1,198 +1,357 @@
 "use strict";
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.RoborockClient = void 0;
-const miio_1 = __importDefault(require("miio"));
-/** Maps Roborock status codes to our simplified status enum */
-const STATUS_MAP = {
-    1: 'idle', // Initiating
-    2: 'idle', // Sleeping
-    3: 'idle', // Idle
-    4: 'returning', // Remote control
-    5: 'cleaning',
-    6: 'returning', // Returning home
-    7: 'cleaning', // Manual mode
-    8: 'docked',
-    9: 'error',
-    10: 'paused',
-    11: 'cleaning', // Spot cleaning
-    12: 'error',
-    13: 'idle', // Shutting down
-    14: 'idle', // Updating
-    15: 'idle', // Docking
-    16: 'cleaning', // Go to spot
-    17: 'cleaning', // Zone cleaning
-    18: 'cleaning', // Room cleaning
+exports.mapX20Status = mapX20Status;
+exports.mapX20ChargingState = mapX20ChargingState;
+exports.buildX20ActionPayload = buildX20ActionPayload;
+exports.buildX20AreaCleanPayload = buildX20AreaCleanPayload;
+exports.x20FanModeToPercent = x20FanModeToPercent;
+exports.percentToX20FanMode = percentToX20FanMode;
+exports.roomIdsFromTimerClean = roomIdsFromTimerClean;
+const miotProtocol_1 = require("./miotProtocol");
+const EXPECTED_MODEL = 'xiaomi.vacuum.c102gl';
+const REQUEST_DID = 'homebridge-x20';
+const AREA_CLEAN_WORK_MODE = 18;
+const STATE_PROPERTIES = {
+    status: { siid: 2, piid: 1 },
+    fault: { siid: 2, piid: 2 },
+    fanMode: { siid: 2, piid: 3 },
+    battery: { siid: 3, piid: 1 },
+    charging: { siid: 3, piid: 2 },
+    cleanTime: { siid: 4, piid: 2 },
+    cleanArea: { siid: 4, piid: 3 },
+    workMode: { siid: 4, piid: 1 },
+    taskStatus: { siid: 4, piid: 7 },
 };
-/** Maps fan speed codes to 0-100 percentage */
-const FAN_SPEED_MAP = {
-    38: 25, // Quiet / Silent on older rockrobo models
-    60: 50, // Balanced / Standard on older rockrobo models
-    75: 75, // Turbo / Medium on older rockrobo models
-    100: 100, // Max / Turbo on older rockrobo models
-    101: 25, // Quiet
-    102: 50, // Balanced
-    103: 75, // Turbo
-    104: 100, // Max
-    105: 50, // Mop mode
-};
-const LEGACY_FAN_SPEED_CODES = {
-    25: 38,
-    50: 60,
-    75: 75,
-    100: 100,
-};
-const MODERN_FAN_SPEED_CODES = {
-    25: 101,
-    50: 102,
-    75: 103,
-    100: 104,
-};
-function normalizeFanSpeed(speedPercent) {
-    if (speedPercent <= 25)
-        return 25;
-    if (speedPercent <= 50)
-        return 50;
-    if (speedPercent <= 75)
-        return 75;
-    return 100;
+/** Map the official xiaomi.vacuum.c102gl status enum to Matter states. */
+function mapX20Status(status) {
+    switch (status) {
+        case 1: // Sweeping
+        case 7: // Mopping
+        case 12: // Sweeping and mopping
+        case 23: // Remote clean
+            return 'cleaning';
+        case 3: // Paused
+        case 21: // Washing mop paused
+            return 'paused';
+        case 4: // Error
+            return 'error';
+        case 5: // Go charging
+        case 10: // Go washing
+            return 'returning';
+        case 6: // Charging
+        case 13: // Charging completed
+            return 'docked';
+        case 8: // Drying
+        case 9: // Washing
+        case 11: // Building map
+        case 19: // Water inspecting
+        case 22: // Dust collecting
+            return 'servicing';
+        case 2: // Idle
+        case 14: // Upgrading
+            return 'idle';
+        default:
+            return undefined;
+    }
 }
+function mapX20ChargingState(state) {
+    if (state === 1)
+        return 'charging';
+    if (state === 2 || state === 5)
+        return 'notCharging';
+    if (state === 3)
+        return 'full';
+    return 'unknown';
+}
+function buildX20ActionPayload(siid, aiid, input = []) {
+    return { did: `call-${siid}-${aiid}`, siid, aiid, in: input };
+}
+/**
+ * Build the X20+ room-cleaning action used by Xiaomi's own c102gl plugin.
+ *
+ * Although the public MIoT spec advertises vacuum action 2.3, current X20+
+ * firmware acknowledges that action without starting. The official app uses
+ * vacuum-extend action 4.1 with work mode 18 and a JSON selection instead.
+ */
+function buildX20AreaCleanPayload(segmentIds, cleaningMode, mopMode) {
+    const ids = [...new Set(segmentIds)]
+        .filter((id) => Number.isInteger(id) && id > 0)
+        .sort((a, b) => a - b);
+    if (!ids.length)
+        throw new Error('No valid X20+ room IDs were selected');
+    if (!Number.isInteger(cleaningMode) || cleaningMode < 0 || cleaningMode > 3) {
+        throw new Error('X20+ returned an invalid cleaning mode');
+    }
+    if (!Number.isInteger(mopMode) || mopMode < 1 || mopMode > 3) {
+        throw new Error('X20+ returned an invalid mop mode');
+    }
+    const selects = ids.map((id) => [id, 1, cleaningMode, mopMode, 1]);
+    return buildX20ActionPayload(4, 1, [
+        { piid: 1, value: AREA_CLEAN_WORK_MODE },
+        { piid: 10, value: JSON.stringify({ selects }) },
+    ]);
+}
+function x20FanModeToPercent(mode) {
+    return [25, 50, 75, 100][mode] ?? 50;
+}
+function percentToX20FanMode(percent) {
+    if (percent <= 25)
+        return 0;
+    if (percent <= 50)
+        return 1;
+    if (percent <= 75)
+        return 2;
+    return 3;
+}
+/** Extract room IDs from the X20+ timer-clean property without cloud access. */
+function roomIdsFromTimerClean(value) {
+    if (typeof value !== 'string' || !value.trim())
+        return [];
+    const ids = new Set();
+    for (const schedule of value.split(';')) {
+        const parts = schedule.split('-');
+        const roomList = parts.length >= 9 ? parts[8] : '';
+        for (const candidate of roomList.split(',')) {
+            const id = Number(candidate.trim());
+            if (Number.isInteger(id) && id > 0)
+                ids.add(id);
+        }
+    }
+    return [...ids].sort((a, b) => a - b);
+}
+function numeric(value, label) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) {
+        throw new Error(`X20+ returned an invalid ${label} value`);
+    }
+    return number;
+}
+/**
+ * X20+-specific local MIoT client. The historic class name is kept to minimize
+ * changes in the upstream Matter bridge, but no Roborock RPC is used.
+ */
 class RoborockClient {
     constructor(ip, token, log) {
         this.ip = ip;
-        this.token = token;
         this.log = log;
-        this.device = null;
-        this.model = null;
+        this.model = EXPECTED_MODEL;
+        this.connected = false;
+        this.lastState = null;
+        this.lastUnknownStatus = null;
+        this.operationQueue = Promise.resolve();
+        this.commandQueue = Promise.resolve();
+        this.protocol = new miotProtocol_1.MiotProtocol(ip, token, log);
     }
     async connect() {
+        if (this.connected && this.protocol.isReady())
+            return;
+        this.log.info(`[X20 ${this.ip}] Connecting directly over LAN MIoT`);
         try {
-            if (this.device) {
-                this.log.debug(`[Roborock ${this.ip}] Already connected`);
-                return;
+            await this.protocol.connect();
+            const info = await this.call('miIO.info', []);
+            this.model = typeof info.model === 'string' ? info.model : EXPECTED_MODEL;
+            if (this.model !== EXPECTED_MODEL) {
+                throw new Error(`Unsupported model ${this.model}; this build only supports ${EXPECTED_MODEL}`);
             }
-            this.log.info(`[Roborock ${this.ip}] Connecting over miio`);
-            this.device = await miio_1.default.device({ address: this.ip, token: this.token });
-            this.model = this.device.miioModel ?? null;
-            this.log.info(`[Roborock] Connected to ${this.ip} (model: ${this.getModel()})`);
+            this.connected = true;
+            this.log.info(`[X20 ${this.ip}] Connected locally (${this.model})`);
         }
-        catch (err) {
-            this.log.error(`[Roborock] Failed to connect to ${this.ip}: ${err}`);
-            throw err;
+        catch (error) {
+            this.connected = false;
+            throw error;
         }
     }
     isConnected() {
-        return Boolean(this.device);
+        return this.connected && this.protocol.isReady();
     }
     getModel() {
-        return this.model ?? 'Roborock';
+        return this.model;
+    }
+    getStableId() {
+        const deviceId = this.protocol.getDeviceId();
+        return deviceId === null ? this.ip.replace(/\./g, '-') : String(deviceId);
     }
     async getState() {
-        this.assertConnected();
-        this.log.debug(`[Roborock ${this.ip}] Reading status`);
-        const statusResult = await this.device.call('get_status', []);
-        const s = statusResult[0] ?? statusResult;
-        let batteryLevel = s.battery ?? 0;
-        if (!batteryLevel) {
-            try {
-                const batteryResult = await this.device.call('get_battery_info', []);
-                batteryLevel = (batteryResult[0] ?? batteryResult)?.battery ?? 0;
+        const refs = Object.values(STATE_PROPERTIES);
+        const results = await this.getProperties(refs);
+        const value = (siid, piid, label) => {
+            const result = results.find((item) => item.siid === siid && item.piid === piid);
+            if (!result || result.code !== 0) {
+                this.log.debug(`[X20 ${this.ip}] Preserving previous ${label}; read code ${result?.code ?? 'missing'}`);
+                return undefined;
             }
-            catch (err) {
-                this.log.debug(`[Roborock ${this.ip}] get_battery_info unavailable: ${err}`);
-            }
-        }
-        const state = {
-            status: STATUS_MAP[s.state] ?? 'idle',
-            batteryLevel,
-            fanSpeed: FAN_SPEED_MAP[s.fan_power] ?? 50,
-            errorCode: s.error_code ?? 0,
-            cleanArea: s.clean_area ?? 0,
-            cleanTime: s.clean_time ?? 0,
+            return numeric(result.value, label);
         };
-        this.log.debug(`[Roborock ${this.ip}] Parsed state: status=${state.status}, battery=${state.batteryLevel}%, fan=${state.fanSpeed}% (raw ${s.fan_power ?? 'unknown'}), error=${state.errorCode}`);
+        const required = (current, previous, label) => {
+            if (current !== undefined)
+                return current;
+            if (previous !== undefined)
+                return previous;
+            throw new Error(`X20+ has no valid ${label} value yet`);
+        };
+        const rawStatus = required(value(2, 1, 'status'), this.lastState?.rawStatus, 'status');
+        const mappedStatus = mapX20Status(rawStatus);
+        if (!mappedStatus && this.lastUnknownStatus !== rawStatus) {
+            this.log.warn(`[X20 ${this.ip}] Unknown status ${rawStatus}; preserving the previous Matter state`);
+            this.lastUnknownStatus = rawStatus;
+        }
+        const rawFanMode = value(2, 3, 'fan mode');
+        const rawCharging = value(3, 2, 'charging state');
+        const cleanTimeMinutes = value(4, 2, 'cleaning time');
+        const workMode = value(4, 1, 'work mode');
+        const taskStatus = value(4, 7, 'task status');
+        const state = {
+            status: mappedStatus ?? this.lastState?.status ?? 'idle',
+            batteryLevel: Math.max(0, Math.min(100, required(value(3, 1, 'battery'), this.lastState?.batteryLevel, 'battery'))),
+            fanSpeed: rawFanMode === undefined
+                ? required(undefined, this.lastState?.fanSpeed, 'fan mode')
+                : x20FanModeToPercent(rawFanMode),
+            errorCode: required(value(2, 2, 'fault'), this.lastState?.errorCode, 'fault'),
+            cleanTime: cleanTimeMinutes !== undefined
+                ? cleanTimeMinutes * 60
+                : required(undefined, this.lastState?.cleanTime, 'cleaning time'),
+            cleanArea: required(value(4, 3, 'cleaning area'), this.lastState?.cleanArea, 'cleaning area'),
+            chargingState: rawCharging === undefined
+                ? this.lastState?.chargingState ?? 'unknown'
+                : mapX20ChargingState(rawCharging),
+            rawStatus,
+            workMode: workMode ?? this.lastState?.workMode,
+            taskStatus: taskStatus ?? this.lastState?.taskStatus,
+        };
+        this.lastState = state;
+        this.log.debug(`[X20 ${this.ip}] status=${state.status} (raw ${rawStatus}), battery=${state.batteryLevel}%, fan=${state.fanSpeed}%, charging=${state.chargingState}, fault=${state.errorCode}`);
         return state;
     }
     async startCleaning() {
-        this.assertConnected();
-        await this.device.call('app_start', []);
-        this.log.info(`[Roborock ${this.ip}] Start cleaning`);
+        await this.queueCommand(() => this.action(2, 1));
+        this.log.info(`[X20 ${this.ip}] Started whole-home cleaning over LAN`);
     }
     async pauseCleaning() {
-        this.assertConnected();
-        await this.device.call('app_pause', []);
-        this.log.info(`[Roborock ${this.ip}] Pause cleaning`);
+        await this.queueCommand(() => this.action(2, 2));
+        this.log.info(`[X20 ${this.ip}] Paused/stopped cleaning over LAN`);
     }
     async returnToDock() {
-        this.assertConnected();
-        await this.device.call('app_charge', []);
-        this.log.info(`[Roborock ${this.ip}] Return to dock`);
+        await this.queueCommand(() => this.action(3, 1));
+        this.log.info(`[X20 ${this.ip}] Returning to dock over LAN`);
     }
     async setFanSpeed(speedPercent) {
-        this.assertConnected();
-        const normalizedSpeed = normalizeFanSpeed(speedPercent);
-        const codeMap = this.usesLegacyFanSpeedCodes()
-            ? LEGACY_FAN_SPEED_CODES
-            : MODERN_FAN_SPEED_CODES;
-        const code = codeMap[normalizedSpeed];
-        await this.device.call('set_custom_mode', [code]);
-        this.log.debug(`[Roborock ${this.ip}] Fan speed → ${normalizedSpeed}% (code ${code})`);
+        const mode = percentToX20FanMode(speedPercent);
+        await this.queueCommand(async () => {
+            const results = await this.call('set_properties', [
+                { did: REQUEST_DID, siid: 2, piid: 3, value: mode },
+            ]);
+            this.assertResults(results, 'set fan mode');
+        });
+        this.log.debug(`[X20 ${this.ip}] Fan mode set to ${mode} over LAN`);
     }
     async cleanSegments(segmentIds) {
-        this.assertConnected();
-        await this.device.call('app_segment_clean', segmentIds);
-        this.log.info(`[Roborock ${this.ip}] Clean room segment(s): ${segmentIds.join(', ')}`);
+        const ids = [...new Set(segmentIds)]
+            .filter((id) => Number.isInteger(id) && id > 0)
+            .sort((a, b) => a - b);
+        if (!ids.length)
+            throw new Error('No valid X20+ room IDs were selected');
+        await this.queueCommand(async () => {
+            const { cleaningMode, mopMode } = await this.getAreaCleaningSettings();
+            await this.sendAction(buildX20AreaCleanPayload(ids, cleaningMode, mopMode), 'start selected-room cleaning');
+        });
+        this.log.info(`[X20 ${this.ip}] Started room cleaning for ${ids.join(', ')}`);
     }
     async getRoomMapping() {
-        this.assertConnected();
-        this.log.debug(`[Roborock ${this.ip}] Reading room mapping`);
-        const result = await this.device.call('get_room_mapping', []);
-        this.log.debug(`[Roborock ${this.ip}] Raw room mapping: ${JSON.stringify(result)}`);
-        const entries = Array.isArray(result) ? result : [];
-        const rooms = [];
-        const seen = new Set();
-        for (const entry of entries) {
-            const segmentId = Array.isArray(entry)
-                ? Number(entry[0])
-                : Number(entry?.segment_id ?? entry?.segmentId ?? entry?.id);
-            const rawName = Array.isArray(entry)
-                ? entry[1]
-                : entry?.name ?? entry?.room_name ?? entry?.roomName;
-            if (!Number.isInteger(segmentId) || segmentId <= 0 || seen.has(segmentId)) {
-                continue;
-            }
-            seen.add(segmentId);
-            rooms.push({
+        try {
+            const [schedule] = await this.getProperties([{ siid: 8, piid: 2 }]);
+            if (!schedule || schedule.code !== 0)
+                return [];
+            const ids = roomIdsFromTimerClean(schedule.value);
+            const rooms = ids.map((segmentId) => ({
                 segmentId,
-                name: typeof rawName === 'string' && rawName.trim()
-                    ? rawName.trim()
-                    : `Room ${segmentId}`,
-            });
+                name: `Room ${segmentId}`,
+            }));
+            this.log.info(rooms.length
+                ? `[X20 ${this.ip}] Discovered ${rooms.length} room ID(s) from local schedules: ${ids.join(', ')}`
+                : `[X20 ${this.ip}] No room IDs were present in local schedules`);
+            return rooms;
         }
-        this.log.info(rooms.length
-            ? `[Roborock ${this.ip}] Discovered ${rooms.length} room(s): ${rooms.map((room) => `${room.name}=${room.segmentId}`).join(', ')}`
-            : `[Roborock ${this.ip}] Room mapping is empty`);
-        return rooms;
+        catch (error) {
+            this.log.debug(`[X20 ${this.ip}] LAN room discovery unavailable: ${error}`);
+            return [];
+        }
     }
     async findRobot() {
-        this.assertConnected();
-        await this.device.call('find_me', []);
-    }
-    assertConnected() {
-        if (!this.device) {
-            throw new Error(`Not connected to Roborock at ${this.ip}`);
-        }
-    }
-    usesLegacyFanSpeedCodes() {
-        return /^rockrobo\.vacuum\.v1\b/.test(this.getModel());
+        await this.action(7, 1);
     }
     destroy() {
-        this.log.debug(`[Roborock ${this.ip}] Destroying miio client`);
-        this.device?.destroy?.();
-        this.device = null;
-        this.model = null;
+        this.connected = false;
+        this.protocol.destroy();
+    }
+    async getProperties(refs) {
+        const results = [];
+        for (let offset = 0; offset < refs.length; offset += 10) {
+            const params = refs
+                .slice(offset, offset + 10)
+                .map(({ siid, piid }) => ({ did: REQUEST_DID, siid, piid }));
+            const batch = await this.call('get_properties', params);
+            if (!Array.isArray(batch)) {
+                throw new Error('X20+ returned an invalid get_properties response');
+            }
+            results.push(...batch);
+        }
+        return results;
+    }
+    async action(siid, aiid, input = []) {
+        await this.sendAction(buildX20ActionPayload(siid, aiid, input), `action ${siid}.${aiid}`);
+    }
+    async sendAction(payload, operation) {
+        const result = await this.call('action', payload);
+        this.assertResults(Array.isArray(result) ? result : [result], operation);
+    }
+    async getAreaCleaningSettings() {
+        const results = await this.getProperties([
+            { siid: 4, piid: 4 },
+            { siid: 4, piid: 5 },
+        ]);
+        const readMode = (piid, minimum, maximum, label) => {
+            const result = results.find((item) => item.siid === 4 && item.piid === piid);
+            if (!result || result.code !== 0) {
+                throw new Error(`X20+ could not read ${label} (code ${result?.code ?? 'missing'})`);
+            }
+            const value = Number(result.value);
+            if (!Number.isInteger(value) || value < minimum || value > maximum) {
+                throw new Error(`X20+ returned an invalid ${label}`);
+            }
+            return value;
+        };
+        return {
+            cleaningMode: readMode(4, 0, 3, 'cleaning mode'),
+            mopMode: readMode(5, 1, 3, 'mop mode'),
+        };
+    }
+    assertResults(results, operation) {
+        if (!Array.isArray(results) || !results.length) {
+            throw new Error(`X20+ returned no result for ${operation}`);
+        }
+        const failed = results.find((result) => typeof result.code !== 'number' || result.code !== 0);
+        if (failed) {
+            throw new Error(`X20+ rejected ${operation} (code ${failed.code ?? 'missing'})`);
+        }
+    }
+    queueCommand(operation) {
+        const queued = this.commandQueue.then(operation, operation);
+        this.commandQueue = queued.then(() => undefined, () => undefined);
+        return queued;
+    }
+    async call(method, params) {
+        const operation = this.operationQueue.then(() => this.protocol.call(method, params), () => this.protocol.call(method, params));
+        this.operationQueue = operation.then(() => undefined, () => undefined);
+        try {
+            const result = await operation;
+            this.connected = true;
+            return result;
+        }
+        catch (error) {
+            this.connected = false;
+            throw error;
+        }
     }
 }
 exports.RoborockClient = RoborockClient;

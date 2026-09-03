@@ -8,7 +8,7 @@ export declare class RoborockMatterPlatform implements DynamicPlatformPlugin {
     private readonly devices;
     private readonly matterAccessories;
     constructor(log: Logger, config: PlatformConfig, api: API);
-    configureAccessory(_accessory: PlatformAccessory): void;
+    configureAccessory(accessory: PlatformAccessory): void;
     configureMatterAccessory(accessory: MatterAccessory): void;
     private discoverDevices;
     private startDevice;
