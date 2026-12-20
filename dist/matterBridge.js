@@ -25,6 +25,20 @@ const CLEAN_MODE_QUIET = 0;
 const CLEAN_MODE_BALANCED = 1;
 const CLEAN_MODE_TURBO = 2;
 const CLEAN_MODE_MAX = 3;
+const CLEAN_MODE_SWEEP_AND_MOP = 4;
+const CLEAN_MODE_MOP_ONLY = 5;
+const CLEAN_MODE_SWEEP_ONLY = 6;
+const CLEAN_MODE_SWEEP_THEN_MOP = 7;
+const CLEAN_MODE_PRESETS = {
+    [CLEAN_MODE_QUIET]: { fanPercent: 25 },
+    [CLEAN_MODE_BALANCED]: { fanPercent: 50 },
+    [CLEAN_MODE_TURBO]: { fanPercent: 75 },
+    [CLEAN_MODE_MAX]: { fanPercent: 100 },
+    [CLEAN_MODE_SWEEP_AND_MOP]: { fanPercent: 50, cleanMode: 'sweepAndMop', waterLevel: 2 },
+    [CLEAN_MODE_MOP_ONLY]: { fanPercent: 25, cleanMode: 'mopOnly', waterLevel: 3 }, //deep clean
+    [CLEAN_MODE_SWEEP_ONLY]: { fanPercent: 75, cleanMode: 'sweepOnly' },
+    [CLEAN_MODE_SWEEP_THEN_MOP]: { fanPercent: 75, cleanMode: 'sweepThenMop', waterLevel: 2 },
+};
 // ── Matter RVC mode tags ────────────────────────────────────────────────────
 // Apple Home uses the semantic tags as the visible mode names. Keep the
 // required Vacuum tag on every mode, then add semantic tags for fan levels.
@@ -69,6 +83,26 @@ const SUPPORTED_CLEAN_MODES = [
         mode: CLEAN_MODE_MAX,
         modeTags: [{ value: MODE_TAG_VACUUM }, { value: MODE_TAG_MAX }],
     },
+    {
+        label: 'Sweep & Mop',
+        mode: CLEAN_MODE_SWEEP_AND_MOP,
+        modeTags: [{ value: MODE_TAG_VACUUM }, { value: MODE_TAG_AUTO }],
+    },
+    {
+        label: 'Mop Only',
+        mode: CLEAN_MODE_MOP_ONLY,
+        modeTags: [{ value: MODE_TAG_DEEP_CLEAN }],
+    },
+    {
+        label: 'Sweep Only',
+        mode: CLEAN_MODE_SWEEP_ONLY,
+        modeTags: [{ value: MODE_TAG_VACUUM }],
+    },
+    {
+        label: 'Sweep then Mop',
+        mode: CLEAN_MODE_SWEEP_THEN_MOP,
+        modeTags: [{ value: MODE_TAG_VACUUM }, { value: MODE_TAG_DEEP_CLEAN }],
+    },
 ];
 // ── RvcOperationalState values (from Matter spec / matter.js) ────────────────
 // These numeric values are stable across matter.js versions.
@@ -106,6 +140,21 @@ function fanSpeedToCleanMode(speedPercent) {
     if (speedPercent <= 75)
         return CLEAN_MODE_TURBO;
     return CLEAN_MODE_MAX;
+}
+//Helper for states
+function stateToCleanMode(state) {
+    switch (state.cleanSet) {
+        case 198656:
+            return CLEAN_MODE_SWEEP_AND_MOP;
+        case 198657:
+            return CLEAN_MODE_MOP_ONLY;
+        case 198658:
+            return CLEAN_MODE_SWEEP_ONLY;
+        case 198659:
+            return CLEAN_MODE_SWEEP_THEN_MOP;
+        default:
+            return fanSpeedToCleanMode(state.fanSpeed);
+    }
 }
 // ── Clean mode index → fan speed % ──────────────────────────────────────────
 const CLEAN_MODE_TO_SPEED = {
@@ -364,10 +413,16 @@ class MatterVacuumBridge {
                 },
                 rvcCleanMode: {
                     changeToMode: async ({ newMode }) => {
-                        const speed = CLEAN_MODE_TO_SPEED[newMode] ?? 50;
+                        const preset = CLEAN_MODE_PRESETS[newMode] ?? { fanPercent: 50 };
                         try {
-                            this.log.debug(`[Matter] "${name}" → fan speed ${speed}%`);
-                            await this.client.setFanSpeed(speed);
+                            this.log.debug(`[Matter] "${name}" → mode=${newMode}, fan=${preset.fanPercent}%, cleanMode=${preset.cleanMode ?? 'unchanged'}, water=${preset.waterLevel ?? 'unchanged'}`);
+                            if (preset.cleanMode) {
+                                await this.client.setCleanMode(preset.cleanMode);
+                            }
+                            if (preset.waterLevel) {
+                                await this.client.setWaterLevel(preset.waterLevel);
+                            }
+                            await this.client.setFanSpeed(preset.fanPercent);
                         }
                         catch (err) {
                             this.log.error(`[Matter] "${name}" rvcCleanMode changeToMode error: ${err}`);
@@ -490,7 +545,7 @@ class MatterVacuumBridge {
             rvcCleanMode: {
                 ...this.accessory.clusters?.rvcCleanMode,
                 supportedModes: cloneModes(SUPPORTED_CLEAN_MODES),
-                currentMode: fanSpeedToCleanMode(state.fanSpeed),
+                currentMode: stateToCleanMode(state),
             },
             rvcOperationalState: {
                 ...this.accessory.clusters?.rvcOperationalState,
@@ -545,9 +600,7 @@ class MatterVacuumBridge {
             return;
         }
         const matter = this.api.matter;
-        await externalServer.updateAccessoryState(this.uuid, matter.clusterNames.RvcRunMode, {
-            currentMode: isCleaningRunMode(state) ? RUN_MODE_CLEANING : RUN_MODE_IDLE,
-        });
+        await externalServer.updateAccessoryState(this.uuid, matter.clusterNames.RvcCleanMode, { currentMode: stateToCleanMode(state) });
         await externalServer.updateAccessoryState(this.uuid, matter.clusterNames.RvcCleanMode, { currentMode: fanSpeedToCleanMode(state.fanSpeed) });
         await externalServer.updateAccessoryState(this.uuid, matter.clusterNames.RvcOperationalState, {
             operationalState: operationalStateFor(state),
