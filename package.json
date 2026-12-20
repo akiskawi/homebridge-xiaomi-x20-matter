@@ -1,16 +1,16 @@
 {
-  "name": "homebridge-xiaomi-x20-matter",
-  "version": "0.1.4",
-  "description": "LAN-only Homebridge Matter bridge for Xiaomi Robot Vacuum X20+",
-  "displayName": "Xiaomi X20+ Matter",
-  "author": "Federico Cardinali",
+  "name": "homebridge-xiaomi-x20-matter-vacuum-mop",
+  "version": "0.1.5",
+  "description": "LAN-only Homebridge Matter bridge for Xiaomi Robot Vacuum X20+ exposing vacuum and mop functionalities",
+  "displayName": "Xiaomi X20+ Matter for vacum and mop",
+  "author": "Akis Poik",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/fedecardinali/homebridge-xiaomi-x20-matter.git"
+    "url": "git+https://github.com/akiskawi/homebridge-xiaomi-x20-matter.git"
   },
-  "homepage": "https://github.com/fedecardinali/homebridge-xiaomi-x20-matter#readme",
+  "homepage": "https://github.com/akiskawi/homebridge-xiaomi-x20-matter#readme",
   "bugs": {
-    "url": "https://github.com/fedecardinali/homebridge-xiaomi-x20-matter/issues"
+    "url": "https://github.com/akiskawi/homebridge-xiaomi-x20-matter/issues"
   },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
