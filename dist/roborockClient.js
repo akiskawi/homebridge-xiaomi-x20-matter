@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.RoborockClient = void 0;
+exports.RoborockClient = exports.X20_CLEAN_SET_MOP_ONLY = void 0;
 exports.mapX20Status = mapX20Status;
 exports.mapX20ChargingState = mapX20ChargingState;
 exports.buildX20ActionPayload = buildX20ActionPayload;
@@ -12,6 +12,7 @@ const miotProtocol_1 = require("./miotProtocol");
 const EXPECTED_MODEL = 'xiaomi.vacuum.c102gl';
 const REQUEST_DID = 'homebridge-x20';
 const AREA_CLEAN_WORK_MODE = 18;
+exports.X20_CLEAN_SET_MOP_ONLY = 198657;
 const STATE_PROPERTIES = {
     status: { siid: 2, piid: 1 },
     fault: { siid: 2, piid: 2 },
@@ -22,6 +23,8 @@ const STATE_PROPERTIES = {
     cleanArea: { siid: 4, piid: 3 },
     workMode: { siid: 4, piid: 1 },
     taskStatus: { siid: 4, piid: 7 },
+    cleanSet: { siid: 4, piid: 23 },
+    waterLevel: { siid: 4, piid: 5 },
 };
 /** Map the official xiaomi.vacuum.c102gl status enum to Matter states. */
 function mapX20Status(status) {
@@ -201,6 +204,8 @@ class RoborockClient {
         const cleanTimeMinutes = value(4, 2, 'cleaning time');
         const workMode = value(4, 1, 'work mode');
         const taskStatus = value(4, 7, 'task status');
+        const cleanSet = value(4, 23, 'clean set');
+        const waterLevel = value(4, 5, 'water level');
         const state = {
             status: mappedStatus ?? this.lastState?.status ?? 'idle',
             batteryLevel: Math.max(0, Math.min(100, required(value(3, 1, 'battery'), this.lastState?.batteryLevel, 'battery'))),
@@ -218,6 +223,8 @@ class RoborockClient {
             rawStatus,
             workMode: workMode ?? this.lastState?.workMode,
             taskStatus: taskStatus ?? this.lastState?.taskStatus,
+            cleanSet: cleanSet ?? this.lastState?.cleanSet,
+            waterLevel: waterLevel ?? this.lastState?.waterLevel,
         };
         this.lastState = state;
         this.log.debug(`[X20 ${this.ip}] status=${state.status} (raw ${rawStatus}), battery=${state.batteryLevel}%, fan=${state.fanSpeed}%, charging=${state.chargingState}, fault=${state.errorCode}`);
@@ -244,6 +251,24 @@ class RoborockClient {
             this.assertResults(results, 'set fan mode');
         });
         this.log.debug(`[X20 ${this.ip}] Fan mode set to ${mode} over LAN`);
+    }
+    async setMopOnly() {
+        await this.queueCommand(async () => {
+            const results = await this.call('set_properties', [
+                { did: REQUEST_DID, siid: 4, piid: 23, value: exports.X20_CLEAN_SET_MOP_ONLY },
+            ]);
+            this.assertResults(results, 'set mop only mode');
+        });
+        this.log.info(`[X20 ${this.ip}] Clean mode set to mopOnly (${exports.X20_CLEAN_SET_MOP_ONLY}) over LAN`);
+    }
+    async setWaterLevel(level) {
+        await this.queueCommand(async () => {
+            const results = await this.call('set_properties', [
+                { did: REQUEST_DID, siid: 4, piid: 5, value: level },
+            ]);
+            this.assertResults(results, `set water level (${level})`);
+        });
+        this.log.info(`[X20 ${this.ip}] Water level set to ${level} over LAN`);
     }
     async cleanSegments(segmentIds) {
         const ids = [...new Set(segmentIds)]

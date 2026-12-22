@@ -4,6 +4,7 @@ import { MiotProtocol } from './miotProtocol';
 const EXPECTED_MODEL = 'xiaomi.vacuum.c102gl';
 const REQUEST_DID = 'homebridge-x20';
 const AREA_CLEAN_WORK_MODE = 18;
+export const X20_CLEAN_SET_MOP_ONLY = 198657;
 
 export type RoborockStatus =
   | 'cleaning'
@@ -31,6 +32,8 @@ export interface RoborockState {
   rawStatus: number;
   workMode?: number;
   taskStatus?: number;
+  cleanSet?: number;
+  waterLevel?: number;
 }
 
 export interface RoborockRoom {
@@ -70,6 +73,8 @@ const STATE_PROPERTIES = {
   cleanArea: { siid: 4, piid: 3 },
   workMode: { siid: 4, piid: 1 },
   taskStatus: { siid: 4, piid: 7 },
+  cleanSet: { siid: 4, piid: 23 },
+  waterLevel: { siid: 4, piid: 5 },
 } as const;
 
 /** Map the official xiaomi.vacuum.c102gl status enum to Matter states. */
@@ -283,6 +288,9 @@ export class RoborockClient {
     const cleanTimeMinutes = value(4, 2, 'cleaning time');
     const workMode = value(4, 1, 'work mode');
     const taskStatus = value(4, 7, 'task status');
+    const cleanSet = value(4, 23, 'clean set');
+    const waterLevel = value(4, 5, 'water level');
+
     const state: RoborockState = {
       status: mappedStatus ?? this.lastState?.status ?? 'idle',
       batteryLevel: Math.max(0, Math.min(100, required(
@@ -312,6 +320,8 @@ export class RoborockClient {
       rawStatus,
       workMode: workMode ?? this.lastState?.workMode,
       taskStatus: taskStatus ?? this.lastState?.taskStatus,
+      cleanSet: cleanSet ?? this.lastState?.cleanSet,
+      waterLevel: waterLevel ?? this.lastState?.waterLevel,
     };
 
     this.lastState = state;
@@ -346,6 +356,27 @@ export class RoborockClient {
     });
     this.log.debug(`[X20 ${this.ip}] Fan mode set to ${mode} over LAN`);
   }
+
+    async setMopOnly(): Promise<void> {
+    await this.queueCommand(async () => {
+      const results = await this.call<MiotPropertyResult[]>('set_properties', [
+        { did: REQUEST_DID, siid: 4, piid: 23, value: X20_CLEAN_SET_MOP_ONLY },
+      ]);
+      this.assertResults(results, 'set mop only mode');
+    });
+    this.log.info(`[X20 ${this.ip}] Clean mode set to mopOnly (${X20_CLEAN_SET_MOP_ONLY}) over LAN`);
+  }
+
+  async setWaterLevel(level: 1 | 2 | 3): Promise<void> {
+    await this.queueCommand(async () => {
+      const results = await this.call<MiotPropertyResult[]>('set_properties', [
+        { did: REQUEST_DID, siid: 4, piid: 5, value: level },
+      ]);
+      this.assertResults(results, `set water level (${level})`);
+    });
+    this.log.info(`[X20 ${this.ip}] Water level set to ${level} over LAN`);
+  }
+
 
   async cleanSegments(segmentIds: number[]): Promise<void> {
     const ids = [...new Set(segmentIds)]

@@ -1,4 +1,5 @@
 import type { Logger } from 'homebridge';
+export declare const X20_CLEAN_SET_MOP_ONLY = 198657;
 export type RoborockStatus = 'cleaning' | 'servicing' | 'returning' | 'docked' | 'paused' | 'idle' | 'error';
 export type ChargingState = 'charging' | 'notCharging' | 'full' | 'unknown';
 export interface RoborockState {
@@ -12,6 +13,8 @@ export interface RoborockState {
     rawStatus: number;
     workMode?: number;
     taskStatus?: number;
+    cleanSet?: number;
+    waterLevel?: number;
 }
 export interface RoborockRoom {
     name: string;
@@ -69,6 +72,8 @@ export declare class RoborockClient {
     pauseCleaning(): Promise<void>;
     returnToDock(): Promise<void>;
     setFanSpeed(speedPercent: number): Promise<void>;
+    setMopOnly(): Promise<void>;
+    setWaterLevel(level: 1 | 2 | 3): Promise<void>;
     cleanSegments(segmentIds: number[]): Promise<void>;
     getRoomMapping(): Promise<RoborockRoom[]>;
     findRobot(): Promise<void>;

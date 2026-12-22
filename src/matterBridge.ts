@@ -28,6 +28,16 @@ const CLEAN_MODE_QUIET = 0;
 const CLEAN_MODE_BALANCED = 1;
 const CLEAN_MODE_TURBO = 2;
 const CLEAN_MODE_MAX = 3;
+const CLEAN_MODE_MOP_LOW = 4;
+const CLEAN_MODE_MOP_MED = 5;
+const CLEAN_MODE_MOP_HIGH = 6;
+
+const MOP_MODE_TO_WATER_LEVEL: Record<number, 1 | 2 | 3> = {
+  [CLEAN_MODE_MOP_LOW]: 1,
+  [CLEAN_MODE_MOP_MED]: 2,
+  [CLEAN_MODE_MOP_HIGH]: 3,
+};
+
 
 // ── Matter RVC mode tags ────────────────────────────────────────────────────
 // Apple Home uses the semantic tags as the visible mode names. Keep the
@@ -37,6 +47,7 @@ const MODE_TAG_QUIET = 0x0002;
 const MODE_TAG_MAX = 0x0007;
 const MODE_TAG_DEEP_CLEAN = 0x4000;
 const MODE_TAG_VACUUM = 0x4001;
+const MODE_TAG_MOP = 0x4002;
 
 const SUPPORTED_RUN_MODES = [
   {
@@ -74,6 +85,21 @@ const SUPPORTED_CLEAN_MODES = [
     label: 'Max',
     mode: CLEAN_MODE_MAX,
     modeTags: [{ value: MODE_TAG_VACUUM }, { value: MODE_TAG_MAX }],
+  },
+    {
+    label: 'Mop Low',
+    mode: CLEAN_MODE_MOP_LOW,
+    modeTags: [{ value: MODE_TAG_MOP }, { value: MODE_TAG_QUIET }],
+  },
+  {
+    label: 'Mop Medium',
+    mode: CLEAN_MODE_MOP_MED,
+    modeTags: [{ value: MODE_TAG_MOP }, { value: MODE_TAG_AUTO }],
+  },
+  {
+    label: 'Mop High',
+    mode: CLEAN_MODE_MOP_HIGH,
+    modeTags: [{ value: MODE_TAG_MOP }, { value: MODE_TAG_MAX }],
   },
 ];
 
@@ -115,6 +141,16 @@ function fanSpeedToCleanMode(speedPercent: number): number {
   if (speedPercent <= 75) return CLEAN_MODE_TURBO;
   return CLEAN_MODE_MAX;
 }
+
+function stateToCleanMode(state: RoborockState): number {
+  if (state.cleanSet === 198657) {
+    if (state.waterLevel === 1) return CLEAN_MODE_MOP_LOW;
+    if (state.waterLevel === 3) return CLEAN_MODE_MOP_HIGH;
+    return CLEAN_MODE_MOP_MED;
+  }
+  return fanSpeedToCleanMode(state.fanSpeed);
+}
+
 
 // ── Clean mode index → fan speed % ──────────────────────────────────────────
 const CLEAN_MODE_TO_SPEED: Record<number, number> = {
@@ -421,8 +457,16 @@ export class MatterVacuumBridge {
 
         rvcCleanMode: {
           changeToMode: async ({ newMode }: { newMode: number }) => {
-            const speed = CLEAN_MODE_TO_SPEED[newMode] ?? 50;
+            const waterLevel = MOP_MODE_TO_WATER_LEVEL[newMode];
             try {
+              if (waterLevel) {
+                this.log.info(`[Matter] "${name}" → mop only, water level ${waterLevel}`);
+                await this.client.setMopOnly();
+                await this.client.setWaterLevel(waterLevel);
+                return;
+              }
+
+              const speed = CLEAN_MODE_TO_SPEED[newMode] ?? 50;
               this.log.debug(`[Matter] "${name}" → fan speed ${speed}%`);
               await this.client.setFanSpeed(speed);
             } catch (err) {
@@ -433,6 +477,7 @@ export class MatterVacuumBridge {
             }
           },
         },
+
 
         rvcOperationalState: {
           pause: async () => {
@@ -567,7 +612,7 @@ export class MatterVacuumBridge {
       rvcCleanMode: {
         ...this.accessory.clusters?.rvcCleanMode,
         supportedModes: cloneModes(SUPPORTED_CLEAN_MODES),
-        currentMode: fanSpeedToCleanMode(state.fanSpeed),
+        currentMode: stateToCleanMode(state),
       },
       rvcOperationalState: {
         ...this.accessory.clusters?.rvcOperationalState,
@@ -661,7 +706,7 @@ export class MatterVacuumBridge {
     await externalServer.updateAccessoryState(
       this.uuid,
       matter.clusterNames.RvcCleanMode,
-      { currentMode: fanSpeedToCleanMode(state.fanSpeed) },
+      { currentMode: stateToCleanMode(state) },
     );
     await externalServer.updateAccessoryState(
       this.uuid,

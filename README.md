@@ -26,7 +26,7 @@ Install a tagged version so future changes on `main` cannot alter a working
 Homebridge setup:
 
 ```bash
-npm install -g github:fedecardinali/homebridge-xiaomi-x20-matter#v0.1.4
+npm install -g github:akiskawi/homebridge-xiaomi-x20-matter#v0.1.5
 ```
 
 The matching `npm pack` tarball is also attached to the GitHub release.
